@@ -1,0 +1,456 @@
+openapi: 3.0.3
+info:
+  title: E-commerce Inventory & Dynamic Pricing REST API
+  version: 1.0.0
+  description: |
+    Production-ready REST API managing hierarchical product catalogs, real-time inventory
+    reservations with pessimistic row-level locking (`SELECT ... FOR UPDATE`), a data-driven
+    dynamic pricing rules engine (Strategy Pattern + `Decimal.js`), immutable cart price
+    snapshotting, atomic checkout, and a decoupled Redis/BullMQ background worker that
+    idempotently releases expired cart reservations.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose Server
+
+tags:
+  - name: Health
+  - name: Categories
+  - name: Products
+  - name: Variants
+  - name: Inventory
+  - name: Pricing Rules
+  - name: Cart & Checkout
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Check API, PostgreSQL, and Redis health
+      responses:
+        '200':
+          description: Service healthy
+        '503':
+          description: Database unavailable
+
+  /categories:
+    get:
+      tags: [Categories]
+      summary: List categories (nested tree or flat list)
+      parameters:
+        - in: query
+          name: format
+          schema:
+            type: string
+            enum: [nested, flat]
+            default: nested
+      responses:
+        '200':
+          description: List of categories
+    post:
+      tags: [Categories]
+      summary: Create a category (optionally nested under parent_id)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: Smartwatches }
+                slug: { type: string, example: smartwatches }
+                description: { type: string }
+                parent_id: { type: integer, nullable: true, example: 1 }
+      responses:
+        '201':
+          description: Category created
+        '409':
+          description: Duplicate slug
+
+  /categories/{id}:
+    get:
+      tags: [Categories]
+      summary: Get category by ID
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Category found }
+        '404': { description: Not found }
+    put:
+      tags: [Categories]
+      summary: Update a category
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                parent_id: { type: integer, nullable: true }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Categories]
+      summary: Delete a category
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer }
+      responses:
+        '204': { description: Deleted }
+
+  /products:
+    get:
+      tags: [Products]
+      summary: List products with pagination and filtering
+      parameters:
+        - { in: query, name: page, schema: { type: integer, default: 1 } }
+        - { in: query, name: limit, schema: { type: integer, default: 20 } }
+        - { in: query, name: status, schema: { type: string, enum: [active, draft, archived] } }
+        - { in: query, name: category_id, schema: { type: integer } }
+        - { in: query, name: search, schema: { type: string } }
+      responses:
+        '200': { description: Paginated product list }
+    post:
+      tags: [Products]
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category_id, name, base_price]
+              properties:
+                category_id: { type: integer, example: 2 }
+                name: { type: string, example: PulseBuds Ultra }
+                description: { type: string }
+                base_price: { type: number, example: 149.99 }
+                status: { type: string, enum: [active, draft, archived], default: active }
+      responses:
+        '201': { description: Product created }
+
+  /products/{id}:
+    get:
+      tags: [Products]
+      summary: Get product details including variants and inventory
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Product found }
+        '404': { description: Not found }
+    put:
+      tags: [Products]
+      summary: Update product
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                base_price: { type: number }
+                status: { type: string, enum: [active, draft, archived] }
+                category_id: { type: integer }
+      responses:
+        '200': { description: Updated }
+    patch:
+      tags: [Products]
+      summary: Partially update product
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                base_price: { type: number }
+                status: { type: string, enum: [active, draft, archived] }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Products]
+      summary: Delete product
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      responses:
+        '204': { description: Deleted }
+
+  /products/{id}/price:
+    get:
+      tags: [Products]
+      summary: Calculate dynamic price with hierarchical discount breakdown
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: query, name: variant_id, schema: { type: integer } }
+        - { in: query, name: quantity, schema: { type: integer, default: 1 } }
+        - { in: query, name: user_tier, schema: { type: string, example: gold } }
+        - { in: query, name: promo_code, schema: { type: string, example: SAVE10 } }
+      responses:
+        '200':
+          description: Calculated dynamic price and applied discount breakdown
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  product_id: { type: integer }
+                  variant_id: { type: integer }
+                  quantity: { type: integer }
+                  currency: { type: string, example: USD }
+                  base_price: { type: number, example: 199.99 }
+                  price_adjustment: { type: number, example: 30.0 }
+                  unit_base_price: { type: number, example: 229.99 }
+                  final_price: { type: number, example: 144.36 }
+                  applied_discounts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        rule_id: { type: integer }
+                        rule_name: { type: string }
+                        rule_type: { type: string }
+                        discount_type: { type: string }
+                        discount_value: { type: number }
+                        priority: { type: integer }
+                        discount_amount: { type: number }
+
+  /products/{productId}/variants:
+    get:
+      tags: [Variants]
+      summary: List variants and stock levels for a product
+      parameters:
+        - { in: path, name: productId, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Variant list }
+    post:
+      tags: [Variants]
+      summary: Add a variant and initialize its inventory row
+      parameters:
+        - { in: path, name: productId, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sku, name_modifier]
+              properties:
+                sku: { type: string, example: PBU-BLK-STD }
+                name_modifier: { type: string, example: Obsidian Black }
+                attributes: { type: object, example: { color: Black } }
+                price_adjustment: { type: number, example: 10.0 }
+                stock_quantity: { type: integer, example: 25 }
+      responses:
+        '201': { description: Variant and inventory initialized }
+
+  /variants/{id}/price:
+    get:
+      tags: [Variants]
+      summary: Calculate dynamic price for a specific variant
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: query, name: quantity, schema: { type: integer, default: 1 } }
+        - { in: query, name: user_tier, schema: { type: string } }
+        - { in: query, name: promo_code, schema: { type: string } }
+      responses:
+        '200': { description: Calculated price }
+
+  /inventory/{variantId}:
+    get:
+      tags: [Inventory]
+      summary: Get stock, reserved, and available quantity for a variant
+      parameters:
+        - { in: path, name: variantId, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Inventory record }
+    put:
+      tags: [Inventory]
+      summary: Safely update physical stock quantity (must be >= reserved_quantity)
+      parameters:
+        - { in: path, name: variantId, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stock_quantity]
+              properties:
+                stock_quantity: { type: integer, example: 50 }
+      responses:
+        '200': { description: Updated inventory }
+        '409': { description: Stock below reserved quantity }
+
+  /pricing-rules:
+    get:
+      tags: [Pricing Rules]
+      summary: List all pricing rules ordered by priority
+      parameters:
+        - { in: query, name: active_only, schema: { type: string, enum: ['true', 'false'] } }
+      responses:
+        '200': { description: List of pricing rules }
+    post:
+      tags: [Pricing Rules]
+      summary: Create a dynamic pricing rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, rule_type, discount_type, discount_value]
+              properties:
+                name: { type: string, example: Spring Flash Sale }
+                rule_type: { type: string, enum: [SEASONAL, CATEGORY, BULK, USER_TIER, PROMO_CODE] }
+                discount_type: { type: string, enum: [PERCENTAGE, FIXED_AMOUNT, FIXED_PRICE] }
+                discount_value: { type: number, example: 10.0 }
+                priority: { type: integer, example: 15 }
+                stacking_behavior: { type: string, enum: [STACKABLE, EXCLUSIVE], default: STACKABLE }
+                condition_payload: { type: object, example: { min_quantity: 3 } }
+                starts_at: { type: string, format: date-time, nullable: true }
+                ends_at: { type: string, format: date-time, nullable: true }
+                is_active: { type: boolean, default: true }
+      responses:
+        '201': { description: Created }
+
+  /pricing-rules/{id}:
+    get:
+      tags: [Pricing Rules]
+      summary: Get pricing rule by ID
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Found }
+    put:
+      tags: [Pricing Rules]
+      summary: Update pricing rule
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Pricing Rules]
+      summary: Delete pricing rule
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+      responses:
+        '204': { description: Deleted }
+
+  /cart:
+    get:
+      tags: [Cart & Checkout]
+      summary: Retrieve user cart with snapshotted prices
+      parameters:
+        - in: header
+          name: X-User-Id
+          schema: { type: string }
+          description: User identifier (or pass user_id query parameter)
+        - in: query
+          name: user_id
+          schema: { type: string }
+      responses:
+        '200': { description: Active cart items and totals }
+
+  /cart/items:
+    post:
+      tags: [Cart & Checkout]
+      summary: Reserve inventory and add item to cart with price snapshot
+      parameters:
+        - in: header
+          name: X-User-Id
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variant_id, quantity]
+              properties:
+                user_id: { type: string, example: buyer-1 }
+                variant_id: { type: integer, example: 1 }
+                quantity: { type: integer, example: 2 }
+                user_tier: { type: string, example: gold }
+                promo_code: { type: string, example: SAVE10 }
+      responses:
+        '201': { description: Reserved and snapshotted }
+        '409': { description: Insufficient available inventory }
+
+  /cart/items/{id}:
+    put:
+      tags: [Cart & Checkout]
+      summary: Update cart item quantity and adjust reservation atomically
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: header, name: X-User-Id, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                user_id: { type: string }
+                quantity: { type: integer, example: 3 }
+                user_tier: { type: string }
+                promo_code: { type: string }
+      responses:
+        '200': { description: Updated }
+        '409': { description: Insufficient stock }
+    delete:
+      tags: [Cart & Checkout]
+      summary: Remove cart item and release reserved inventory
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer } }
+        - { in: header, name: X-User-Id, schema: { type: string } }
+      responses:
+        '200': { description: Removed and inventory released }
+
+  /cart/checkout:
+    post:
+      tags: [Cart & Checkout]
+      summary: Atomically finalize purchase and deduct physical + reserved inventory
+      parameters:
+        - in: header
+          name: X-User-Id
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id: { type: string, example: buyer-1 }
+      responses:
+        '201': { description: Order created and inventory finalized }
+        '400': { description: Cart is empty }
+        '409': { description: Reservation expired or stock conflict }
+
+  /cart/orders:
+    get:
+      tags: [Cart & Checkout]
+      summary: List completed orders for a user
+      parameters:
+        - { in: header, name: X-User-Id, schema: { type: string } }
+        - { in: query, name: user_id, schema: { type: string } }
+      responses:
+        '200': { description: Orders list }
