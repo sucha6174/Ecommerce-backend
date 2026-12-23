@@ -4,11 +4,9 @@ A production-grade REST API for e-commerce inventory management and dynamic pric
 
 ## Project Demo
 
-> **Inline Video Playback Status (GitHub Hosting Required):**  
-> The genuine end-to-end demonstration video has been recorded from the locally running Docker Compose stack and saved at [`demo/ecommerce-api-demo.mp4`](demo/ecommerce-api-demo.mp4) (`1280×720`, H.264 MP4).  
-> Because GitHub READMEs do not render inline video players for relative repository paths, upload `demo/ecommerce-api-demo.mp4` via GitHub's web editor (drag and drop into the README editor on GitHub) to generate a hosted `https://github.com/user-attachments/assets/...` URL and replace the placeholder line below.
+[![Watch the E-commerce Inventory & Dynamic Pricing API Demo](demo/demo-preview.png)](https://github.com/sucha6174/Ecommerce-backend/blob/main/demo/ecommerce-api-demo.mp4)
 
-<!-- Drag and drop demo/ecommerce-api-demo.mp4 into GitHub's README editor to embed the inline playable video here -->
+*Click the preview above to open [`demo/ecommerce-api-demo.mp4`](https://github.com/sucha6174/Ecommerce-backend/blob/main/demo/ecommerce-api-demo.mp4) (`1280×720` MP4, `53s`) on GitHub, then click **View raw** to download the full demonstration video.*
 
 **What the demonstration covers:**
 1. Docker Compose stack health (`api`, `worker`, `db`, `redis`) and Swagger UI documentation.
